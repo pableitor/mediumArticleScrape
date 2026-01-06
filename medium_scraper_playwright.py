@@ -179,116 +179,161 @@ def scrape_medium_articles(username, limit=10):
     last_article_count = 0
     no_new_articles_count = 0
     
-    while len(articles_data) < limit:
-        # Wait for articles to be present
-        try:
-            page.wait_for_selector('article', timeout=5000)
-        except PlaywrightTimeout:
-            print("No article elements found. Checking for error page...")
-            if "500" in page.title() or "Error" in page.title():
-                print("Detected error page. Stopping scrape.")
-                break
-        
-        # Extract all visible articles
-        articles_elements = page.locator('article').all()
-        
-        print(f"Found {len(articles_elements)} visible articles. Processing...")
-        
-        # Process articles
-        for element in articles_elements:
+    try:
+        while len(articles_data) < limit:
+            # Wait for articles to be present
             try:
-                # Title is usually in an h2
-                title_locator = element.locator('h2').first
-                if not title_locator.count():
-                    continue
-                    
-                title = title_locator.inner_text()
-                
-                # Link - find the closest anchor tag
-                link = ""
-                try:
-                    link_locator = element.locator('a[href*="medium.com"]').first
-                    if link_locator.count():
-                        link = link_locator.get_attribute('href')
-                        if "?" in link:
-                            link = link.split("?")[0]
-                except:
-                    pass
-                
-                # Date
-                date_str = "Date not found"
-                try:
-                    text_content = element.inner_text().split('\n')
-                    for line in text_content:
-                        if "ago" in line or any(m in line for m in ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]):
-                            date_str = line
-                            break
-                except:
-                    date_str = "Unknown Date"
-                
-                # Summary
-                try:
-                    full_text = element.inner_text()
-                    summary_text = full_text.replace(title, "").strip()
-                    summary = summary_text[:200] + "..." if len(summary_text) > 200 else summary_text
-                except:
-                    summary = "No summary available"
-                
-                # Dedup and Add
-                if link and not any(a['link'] == link for a in articles_data):
-                    articles_data.append({
-                        'title': title,
-                        'link': link,
-                        'date': date_str,
-                        'summary': summary
-                    })
-                    
-                if len(articles_data) >= limit:
+                page.wait_for_selector('article', timeout=5000)
+            except PlaywrightTimeout:
+                print("No article elements found. Checking for error page...")
+                if "500" in page.title() or "Error" in page.title():
+                    print("Detected error page. Stopping scrape.")
                     break
+            
+            # Extract all visible articles
+            articles_elements = page.locator('article').all()
+            
+            print(f"Found {len(articles_elements)} visible articles. Processing...")
+            
+            # Process articles
+            processed_in_iteration = 0
+            for idx, element in enumerate(articles_elements):
+                try:
+                    # Title is usually in an h2
+                    title_locator = element.locator('h2').first
+                    if not title_locator.count():
+                        print(f"  Article {idx+1}: Skipped (no h2 title found)")
+                        continue
+                        
+                    title = title_locator.inner_text()
+                    print(f"  Article {idx+1}: Found title: '{title[:50]}...'")  
                     
-            except Exception as e:
-                # Skip problematic elements
-                continue
-        
-        print(f"Collected {len(articles_data)} unique articles so far...")
-        
-        if len(articles_data) >= limit:
-            break
-        
-        # Check if we're stuck (no new articles in this iteration)
-        if len(articles_data) == last_article_count:
-            no_new_articles_count += 1
-        else:
-            no_new_articles_count = 0
-            last_article_count = len(articles_data)
-        
-        # If stuck for 3 iterations, we've likely reached the end
-        if no_new_articles_count >= 3:
-            print("No new articles found after multiple scroll attempts. Reached end of profile.")
-            break
-        
-        # Scroll to load more articles
-        # Playwright's evaluate is more reliable than execute_script
-        page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
-        time.sleep(1.5)
-        
-        # Small scroll back to trigger lazy loading
-        page.evaluate('window.scrollBy(0, -100)')
-        time.sleep(0.3)
-        page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
-        
-        # Wait for potential new content
-        print("Waiting for more articles to load...")
-        time.sleep(2)
-        
-        # Wait for network to be idle (more efficient than fixed sleep)
+                    # Link - Use the same strategy as the working Selenium version
+                    # Get the parent of h2, if it's not an <a>, find first <a> with href
+                    link = ""
+                    try:
+                        # Get the parent element of the h2
+                        parent_locator = title_locator.locator('xpath=..')
+                        target_locator = None
+                        
+                        if parent_locator.count():
+                            # Check if parent is an anchor tag
+                            tag_name = parent_locator.evaluate('el => el.tagName.toLowerCase()')
+                            if tag_name == 'a':
+                                target_locator = parent_locator
+                        
+                        # If parent is not link, try finding first <a> in article
+                        if not target_locator:
+                             link_locator = element.locator('a[href]').first
+                             if link_locator.count():
+                                 target_locator = link_locator
+                        
+                        if target_locator:
+                            # Use JavaScript to get the absolute URL (resolved by browser)
+                            # This handles subdomains (coachtony.medium.com) and relative paths correctly
+                            link = target_locator.evaluate("el => el.href")
+                            
+                            # Clean up query parameters
+                            if "?" in link:
+                                link = link.split("?")[0]
+                            
+                            print(f"  Article {idx+1}: Found link: {link}")
+                        else:
+                             print(f"  Article {idx+1}: No link found")
+                             
+                    except Exception as e:
+                        print(f"  Article {idx+1}: Error extracting link: {e}")
+                        pass
+                    
+                    # Date
+                    date_str = "Date not found"
+                    try:
+                        text_content = element.inner_text().split('\n')
+                        for line in text_content:
+                            if "ago" in line or any(m in line for m in ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]):
+                                date_str = line
+                                break
+                    except:
+                        date_str = "Unknown Date"
+                    
+                    # Summary
+                    try:
+                        full_text = element.inner_text()
+                        summary_text = full_text.replace(title, "").strip()
+                        summary = summary_text[:200] + "..." if len(summary_text) > 200 else summary_text
+                    except:
+                        summary = "No summary available"
+                    
+                    # Dedup and Add
+                    if not link:
+                        print(f"  Article {idx+1}: Skipped (no link found)")
+                    elif any(a['link'] == link for a in articles_data):
+                        print(f"  Article {idx+1}: Skipped (duplicate link)")
+                    else:
+                        articles_data.append({
+                            'title': title,
+                            'link': link,
+                            'date': date_str,
+                            'summary': summary
+                        })
+                        processed_in_iteration += 1
+                        print(f"  Article {idx+1}: ✓ Added to collection")
+                        
+                    if len(articles_data) >= limit:
+                        break
+                        
+                except Exception as e:
+                    # Skip problematic elements
+                    print(f"  Article {idx+1}: Error - {e}")
+                    continue
+            
+            print(f"Collected {len(articles_data)} unique articles so far...")
+            
+            if len(articles_data) >= limit:
+                break
+            
+            # Check if we're stuck (no new articles in this iteration)
+            if len(articles_data) == last_article_count:
+                no_new_articles_count += 1
+            else:
+                no_new_articles_count = 0
+                last_article_count = len(articles_data)
+            
+            # If stuck for 3 iterations, we've likely reached the end
+            if no_new_articles_count >= 3:
+                print("No new articles found after multiple scroll attempts. Reached end of profile.")
+                break
+            
+            # Scroll to load more articles
+            # Playwright's evaluate is more reliable than execute_script
+            page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+            time.sleep(1.5)
+            
+            # Small scroll back to trigger lazy loading
+            page.evaluate('window.scrollBy(0, -100)')
+            time.sleep(0.3)
+            page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+            
+            # Wait for potential new content
+            print("Waiting for more articles to load...")
+            time.sleep(2)
+            
+            # Wait for network to be idle (more efficient than fixed sleep)
+            try:
+                page.wait_for_load_state('networkidle', timeout=3000)
+            except PlaywrightTimeout:
+                pass  # Continue even if network doesn't become idle
+    
+    except Exception as e:
+        print(f"\n⚠️  Error during scraping: {e}")
+        print(f"Saving {len(articles_data)} articles collected so far...")
+    finally:
+        # Always close browser and save data
         try:
-            page.wait_for_load_state('networkidle', timeout=3000)
-        except PlaywrightTimeout:
-            pass  # Continue even if network doesn't become idle
-
-    browser.close()
-    playwright.stop()
+            browser.close()
+            playwright.stop()
+        except:
+            pass  # Browser may already be closed
     
     print(f"\nTotal articles extracted: {len(articles_data)}")
     
