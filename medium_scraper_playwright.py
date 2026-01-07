@@ -173,11 +173,15 @@ def scrape_medium_articles(username, limit=10):
     print("Saved page source to debug.html")
     
     articles_data = []
+    seen_links = set()  # START: O(1) deduplication
     
     print(f"Scraping articles (target: {limit}). This may take a moment...")
     
     last_article_count = 0
     no_new_articles_count = 0
+    
+    # Track element count to optimize processing of new items
+    last_element_count = 0
     
     try:
         while len(articles_data) < limit:
@@ -192,21 +196,34 @@ def scrape_medium_articles(username, limit=10):
             
             # Extract all visible articles
             articles_elements = page.locator('article').all()
+            current_element_count = len(articles_elements)
             
-            print(f"Found {len(articles_elements)} visible articles. Processing...")
+            print(f"Found {current_element_count} visible articles. Processing...")
             
-            # Process articles
+            # OPTIMIZATION: Process only new elements if count strictly increased
+            # If count didn't increase, we have no new elements in DOM to parse
+            if current_element_count <= last_element_count:
+                print("  > No new articles in DOM. Skipping processing...")
+                # Skip the loop entirely
+                start_index = current_element_count 
+            else:
+                start_index = last_element_count
+                print(f"  > Processing new articles (from index {start_index} to {current_element_count})...")
+            
             processed_in_iteration = 0
-            for idx, element in enumerate(articles_elements):
+            
+            # Loop through potentially new articles
+            for idx in range(start_index, current_element_count):
+                element = articles_elements[idx]
                 try:
                     # Title is usually in an h2
                     title_locator = element.locator('h2').first
                     if not title_locator.count():
-                        print(f"  Article {idx+1}: Skipped (no h2 title found)")
+                        # print(f"  Article {idx+1}: Skipped (no h2 title found)")
                         continue
                         
                     title = title_locator.inner_text()
-                    print(f"  Article {idx+1}: Found title: '{title[:50]}...'")  
+                    # print(f"  Article {idx+1}: Found title: '{title[:50]}...'")  
                     
                     # Link - Use the same strategy as the working Selenium version
                     # Get the parent of h2, if it's not an <a>, find first <a> with href
@@ -237,47 +254,55 @@ def scrape_medium_articles(username, limit=10):
                             if "?" in link:
                                 link = link.split("?")[0]
                             
-                            print(f"  Article {idx+1}: Found link: {link}")
+                            # print(f"  Article {idx+1}: Found link: {link}")
                         else:
-                             print(f"  Article {idx+1}: No link found")
+                             # print(f"  Article {idx+1}: No link found")
+                             pass
                              
                     except Exception as e:
                         print(f"  Article {idx+1}: Error extracting link: {e}")
                         pass
                     
-                    # Date
-                    date_str = "Date not found"
-                    try:
-                        text_content = element.inner_text().split('\n')
-                        for line in text_content:
-                            if "ago" in line or any(m in line for m in ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]):
-                                date_str = line
-                                break
-                    except:
-                        date_str = "Unknown Date"
-                    
-                    # Summary
-                    try:
-                        full_text = element.inner_text()
-                        summary_text = full_text.replace(title, "").strip()
-                        summary = summary_text[:200] + "..." if len(summary_text) > 200 else summary_text
-                    except:
-                        summary = "No summary available"
-                    
-                    # Dedup and Add
+                    # Dedup with SET (O(1)) check
                     if not link:
-                        print(f"  Article {idx+1}: Skipped (no link found)")
-                    elif any(a['link'] == link for a in articles_data):
-                        print(f"  Article {idx+1}: Skipped (duplicate link)")
+                         pass
+                    elif link in seen_links:
+                         # Optimized: silent skip or minimal log
+                         # print(f"  Article {idx+1}: Skipped (duplicate)")
+                         pass
                     else:
+                        # Only extract details for NEW valid links
+                        
+                        # Date
+                        date_str = "Date not found"
+                        try:
+                            text_content = element.inner_text().split('\n')
+                            for line in text_content:
+                                if "ago" in line or any(m in line for m in ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]):
+                                    date_str = line
+                                    break
+                        except:
+                            date_str = "Unknown Date"
+                        
+                        # Summary
+                        try:
+                            full_text = element.inner_text()
+                            summary_text = full_text.replace(title, "").strip()
+                            # Simply clean up extra whitespace
+                            summary = " ".join(summary_text.split())
+                            summary = summary[:200] + "..." if len(summary) > 200 else summary
+                        except:
+                            summary = "No summary available"
+                        
                         articles_data.append({
                             'title': title,
                             'link': link,
                             'date': date_str,
                             'summary': summary
                         })
+                        seen_links.add(link)
                         processed_in_iteration += 1
-                        print(f"  Article {idx+1}: ✓ Added to collection")
+                        print(f"  Article {idx+1}: ✓ Added '{title[:30]}...'")
                         
                     if len(articles_data) >= limit:
                         break
@@ -286,6 +311,9 @@ def scrape_medium_articles(username, limit=10):
                     # Skip problematic elements
                     print(f"  Article {idx+1}: Error - {e}")
                     continue
+            
+            # Update last_element_count to match what we have seen
+            last_element_count = len(articles_elements)
             
             print(f"Collected {len(articles_data)} unique articles so far...")
             
